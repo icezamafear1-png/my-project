@@ -2,12 +2,14 @@
 
 ใช้: python3 -I build_ep1_full.py
 ต้องมี series/stills/ep1/s01.png ... s12.png และ series/voice/e1_*.mp3
+ถ้ามีคลิปใน series/clips/ep1/ep1_sNN.mp4 จะใช้คลิปนั้นแทนภาพนิ่งของช็อต NN
 """
 import subprocess, numpy as np, wave, os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # series/
 STILLS = os.path.join(ROOT, "stills", "ep1")
 VOICE = os.path.join(ROOT, "voice")
+CLIPS = os.path.join(ROOT, "clips", "ep1")  # วางคลิปที่ตัวละครขยับเป็น ep1_s09.mp4 ฯลฯ ช็อตที่ไม่มีคลิปจะใช้ภาพนิ่ง
 OUT = os.path.join(ROOT, "ep1_full.mp4")
 WORK = os.environ.get("WORK", "/tmp/claude-0/s/722588723495/scratchpad/ep1full")
 os.makedirs(WORK, exist_ok=True)
@@ -39,7 +41,32 @@ MOVES = [
 ]
 
 
+def clip_dur(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                       capture_output=True, text=True)
+    return float(r.stdout)
+
+
+def shot_from_clip(i, path):
+    """ใช้คลิปจาก Flow/Kling แทนภาพนิ่ง: ตัดเสียงทิ้ง ยืดให้ยาวพอดี 10 วินาที แล้วปรับสีให้เข้ากับช็อตอื่น"""
+    d = clip_dur(path)
+    if d >= SHOT:
+        speed = "setpts=PTS-STARTPTS"
+    else:
+        # ยืดคลิปสั้น (เช่น 5 หรือ 8 วินาที) ให้ยาว 10 วินาทีแบบสโลว์ แล้วเติมเฟรมกลางให้ลื่น
+        speed = f"setpts={SHOT/d:.4f}*(PTS-STARTPTS),minterpolate=fps={FPS}:mi_mode=blend"
+    vf = (f"{speed},scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps={FPS},{GRADE},"
+          f"fade=in:d=0.6,fade=out:st={SHOT-0.6}:d=0.6,format=yuv420p")
+    run(["ffmpeg", "-y", "-i", path, "-an", "-vf", vf, "-t", str(SHOT),
+         "-c:v", "libx264", "-crf", "18", "-preset", "medium", f"{WORK}/s{i:02d}.mp4"])
+
+
 def shot(i):
+    clip = os.path.join(CLIPS, f"ep1_s{i:02d}.mp4")
+    if os.path.exists(clip):
+        print(f"ช็อต {i}: ใช้คลิป {clip}")
+        return shot_from_clip(i, clip)
+    print(f"ช็อต {i}: ใช้ภาพนิ่ง")
     z0, z1, px, py = MOVES[i - 1]
     n = SHOT * FPS
     p = f"(on/{n})"
