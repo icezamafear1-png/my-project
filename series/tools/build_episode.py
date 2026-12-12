@@ -4,6 +4,7 @@
   python3 -I build_episode.py 3        # ตัดต่อตอนที่ 3 -> series/ep3_full.mp4
   python3 -I build_episode.py all      # ตัดต่อทั้ง 5 ตอน แล้วรวมเป็น series/full_series.mp4
   python3 -I build_episode.py join     # รวม ep1..ep5_full.mp4 ที่มีอยู่แล้วเป็นเรื่องเดียว
+  python3 -I build_episode.py stems    # แยกวิดีโอ เสียงพูด ดนตรี เสียงประกอบ ไว้ตัดเองใน series/capcut/ (ต้อง build ก่อน)
 
 ต่อช็อต: ถ้ามีคลิป series/clips/epN/epN_sNN.mp4 จะใช้คลิปนั้น ถ้าไม่มีจะใช้ภาพนิ่ง series/stills/epN/sNN.png
 ดนตรีกับเสียงประกอบมาจาก series/audio/ (ElevenLabs) ถ้าไม่มีไฟล์จะสังเคราะห์ด้วย numpy แทน\nเสียงพากย์มาจาก series/voice/eN_*.mp3
@@ -323,7 +324,7 @@ def lay(dst, src, st, length=None, fade=0.4):
     dst[a:b] += seg[:b - a]
 
 
-def make_music_real(cfg, path, vo):
+def make_music_real(cfg, path, vo, stems=None):
     """ดนตรีจริง + เสียงบรรยากาศ + เสียงประกอบ ลดดนตรีลงตอนตัวละครพูด"""
     t = np.arange(int(TOTAL * SR)) / SR
     music = rms_to(load_audio("music_" + cfg["track"]), -25, peak=0.5)
@@ -352,10 +353,53 @@ def make_music_real(cfg, path, vo):
     for name, st, g, ln in cfg.get("sfx", []):
         db = -36 if name.startswith("forest") else -28
         lay(amb, rms_to(load_audio("sfx_" + name), db) * g, st, ln, fade=1.5 if ln > 6 else 0.05)
-    mix = (mix + amb * np.where(duck < 1, 0.8, 1.0)) * np.minimum(t / 2, 1) * np.minimum((TOTAL - t) / 4, 1)
-    pcm = (np.clip(mix, -1, 1) * 32767).astype(np.int16)
-    with wave.open(path, "w") as w:
-        w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm.tobytes())
+    amb = amb * np.where(duck < 1, 0.8, 1.0)
+    fade = np.minimum(t / 2, 1) * np.minimum((TOTAL - t) / 4, 1)
+    tracks = {path: (mix + amb) * fade}
+    if stems:  # แยกดนตรีกับเสียงประกอบเป็นคนละไฟล์
+        tracks[stems[0]], tracks[stems[1]] = mix * fade, amb * fade
+    for out, x in tracks.items():
+        pcm = (np.clip(x, -1, 1) * 32767).astype(np.int16)
+        with wave.open(out, "w") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm.tobytes())
+
+
+def export_stems(ep):
+    """แยกไฟล์สำหรับตัดต่อเอง (เช่นใน CapCut) -> series/capcut/epN/
+    วิดีโอไม่มีเสียงและไม่มีซับ, เสียงพูด, ดนตรี, เสียงประกอบ และไฟล์ซับ .srt
+    ทุกไฟล์ยาว 120 วินาที เริ่มที่ 0 วางเรียงกันในไทม์ไลน์ได้เลย ความดังปรับเท่ากับในคลิปเต็ม"""
+    cfg = EPISODES[ep]
+    work = f"{WORK_BASE}/ep{ep}"
+    out = os.path.join(ROOT, "capcut", f"ep{ep}")
+    os.makedirs(out, exist_ok=True)
+    vo = place_voices(cfg)
+    make_music_real(cfg, f"{work}/bed.wav", vo, stems=(f"{work}/music_only.wav", f"{work}/sfx_only.wav"))
+    inputs, filt = [], []
+    for i, (n, st, _, _) in enumerate(vo):
+        inputs += ["-i", f"{VOICE}/{n}.mp3"]
+        echo = "" if n in NARRATION else "aecho=0.8:0.5:60:0.12,"
+        filt.append(f"[{i}:a]aresample=44100,loudnorm=I=-19:TP=-2:LRA=7,aresample=44100,{echo}"
+                    f"adelay={int(st*1000)}:all=1[v{i}]")
+    filt.append("".join(f"[v{i}]" for i in range(len(vo))) +
+                f"amix=inputs={len(vo)}:normalize=0,apad=whole_dur={TOTAL}[a]")
+    run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(filt), "-map", "[a]",
+         "-t", str(TOTAL), f"{work}/voice_only.wav"])
+    # คลิปเต็มผ่าน loudnorm ทั้งก้อน หาค่าที่ขยายไปแล้วใช้ค่าเดียวกันกับทุกไฟล์ เพื่อให้รวมกันแล้วดังเท่าเดิม
+    info = subprocess.run(["ffmpeg", "-i", f"{work}/audio.wav", "-af", "ebur128", "-f", "null", "-"],
+                          capture_output=True, text=True).stderr
+    gain = -16 - float(info.rsplit("I:", 1)[1].split()[0])
+    names = {"voice_only": "2_เสียงพูด", "music_only": "3_ดนตรี", "sfx_only": "4_เสียงประกอบ"}
+    for src, name in names.items():
+        run(["ffmpeg", "-y", "-i", f"{work}/{src}.wav", "-af", f"volume={gain:.2f}dB,alimiter=limit=0.95",
+             "-ac", "2", "-c:a", "libmp3lame", "-b:a", "256k", f"{out}/ep{ep}_{name}.mp3"])
+    run(["ffmpeg", "-y", "-i", f"{work}/video.mp4", "-an", "-c", "copy", "-movflags", "+faststart",
+         f"{out}/ep{ep}_1_วิดีโอไม่มีเสียง.mp4"])
+    with open(f"{out}/ep{ep}_5_ซับ.srt", "w", encoding="utf-8") as f:
+        for k, (n, st, who, line) in enumerate(vo, 1):
+            en = st + duration(f"{VOICE}/{n}.mp3") + 0.4
+            srt = lambda x: f"{int(x//3600):02d}:{int(x%3600//60):02d}:{int(x%60):02d},{int(x*1000)%1000:03d}"
+            f.write(f"{k}\n{srt(st)} --> {srt(en)}\n{who}: {line}\n\n")
+    print("done", out)
 
 
 def place_voices(cfg):
@@ -461,7 +505,10 @@ def join():
 
 if __name__ == "__main__":
     arg = sys.argv[1] if len(sys.argv) > 1 else "all"
-    if arg == "join":
+    if arg == "stems":
+        for e in range(1, 6):
+            export_stems(e)
+    elif arg == "join":
         join()
     elif arg == "all":
         for e in range(1, 6):
