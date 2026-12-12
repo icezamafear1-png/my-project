@@ -9,6 +9,7 @@
 ดนตรีกับเสียงประกอบสังเคราะห์ด้วย numpy เสียงพากย์มาจาก series/voice/eN_*.mp3
 """
 import subprocess, numpy as np, wave, os, sys
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # series/
 VOICE = os.path.join(ROOT, "voice")
@@ -17,6 +18,8 @@ FPS, SHOT, N = 24, 10, 12
 TOTAL = N * SHOT
 GRADE = "eq=saturation=1.06:gamma=1.02,colorbalance=rs=.03:bs=-.02,vignette=PI/5"
 SR = 44100
+# ประโยควอยซ์โอเวอร์ (เสียงในหัว/เล่าเรื่อง) ไม่ใส่เสียงก้อง
+NARRATION = {"e1_02", "e3_05", "e3_06", "e4_02", "e4_03"}
 
 # ---------------------------------------------------------------------------
 # บทของแต่ละตอน
@@ -86,6 +89,7 @@ EPISODES = {
             ("e4_11", 11, "ภู", "ผมจะแนะนำตัวใหม่ทุกวัน จนกว่าคุณจะจำได้")],
         music=[(0, 30, 1.1), (30, 70, 0.9), (70, 110, 0.8), (110, 120, 1.0)],
         minor_from=70, crickets=[(30, 70)], wind=[(80, 92)], pluck=True,
+        page_flips=[61.0, 62.2, 63.3, 64.5, 65.6, 66.8, 68.0],
         bells=[103, 105, 107],
         water=[(0, 0.6), (70, 0.9)],
     ),
@@ -100,7 +104,8 @@ EPISODES = {
             ("e5_11", 11, "ภู", "ผมบอกแล้ว ว่าผมจะไม่ไปไหน")],
         music=[(0, 20, 0.0), (20, 70, 0.35), (70, 80, 0.9), (80, 120, 1.6)],
         minor_from=0, major_from=70, pluck=True,
-        bells=[12, 12.15, 12.3, 82, 83.2, 84.4, 86, 87.5, 111, 113, 115, 117],
+        bells=[82, 83.2, 84.4, 86, 87.5, 111, 113, 115, 117],
+        shatter=[12.0], page_flips=[52.0, 54.5, 57.0, 60.5, 62.5],
         water=[(0, 1.2), (20, 0.8)],
     ),
 }
@@ -128,11 +133,20 @@ def make_shot(ep, i, work):
     clip = os.path.join(ROOT, "clips", f"ep{ep}", f"ep{ep}_s{i:02d}.mp4")
     fades = f"fade=in:d=0.6,fade=out:st={SHOT-0.6}:d=0.6,format=yuv420p"
     if os.path.exists(clip):
-        d = duration(clip)
-        speed = ("setpts=PTS-STARTPTS" if d >= SHOT else
-                 f"setpts={SHOT/d:.4f}*(PTS-STARTPTS),minterpolate=fps={FPS}:mi_mode=blend")
-        vf = f"{speed},scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps={FPS},{GRADE},{fades}"
-        run(["ffmpeg", "-y", "-i", clip, "-an", "-vf", vf, "-t", str(SHOT),
+        # ยืดคลิป 5 วินาทีเป็น 10 วินาที โดยสร้างเฟรมกลางจากการเคลื่อนไหว (mci) ภาพจะไม่ซ้อนเป็นเงา
+        # ขั้นนี้ช้า (ราว 3 นาทีต่อคลิป) จึงเก็บผลไว้ใน cache ใช้ซ้ำได้จนกว่าไฟล์คลิปจะเปลี่ยน
+        cache = f"{WORK_BASE}/cache/ep{ep}_s{i:02d}_{int(os.path.getmtime(clip))}.mp4"
+        if not os.path.exists(cache):
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            d = duration(clip)
+            speed = ("setpts=PTS-STARTPTS" if d >= SHOT else
+                     f"setpts={SHOT/d:.4f}*(PTS-STARTPTS),"
+                     f"minterpolate=fps={FPS}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1")
+            run(["ffmpeg", "-y", "-i", clip, "-an", "-vf",
+                 f"scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,{speed}",
+                 "-t", str(SHOT), "-c:v", "libx264", "-crf", "16", "-preset", "fast", cache + ".tmp.mp4"])
+            os.replace(cache + ".tmp.mp4", cache)
+        run(["ffmpeg", "-y", "-i", cache, "-vf", f"fps={FPS},tpad=stop_mode=clone:stop_duration=1,{GRADE},{fades}", "-t", str(SHOT),
              "-c:v", "libx264", "-crf", "18", "-preset", "medium", out])
         return "คลิป"
     z0, z1, px, py = MOVES[i - 1]
@@ -206,9 +220,37 @@ def make_music(cfg, path):
         w = np.convolve(noise, np.ones(200) / 200, mode="same")
         w *= ((t >= a) & (t < b)) * np.sin(np.pi * np.clip((t - a) / (b - a), 0, 1))
         layers.append(0.05 * norm(w))
-    for a, b in cfg.get("crickets", []):  # จิ้งหรีด: เสียงสูงเป็นจังหวะ
-        c = np.sin(2 * np.pi * 4400 * t) * (np.sin(2 * np.pi * 28 * t) > 0.3) * (np.sin(2 * np.pi * 0.7 * t) > -0.2)
-        layers.append(0.012 * c * ((t >= a) & (t < b)))
+    for a, b in cfg.get("crickets", []):  # จิ้งหรีดหลายตัว: แต่ละตัวร้องเป็นชุดสั้น ๆ คนละระดับเสียง คนละจังหวะ
+        cr = np.zeros_like(t)
+        for k in range(6):
+            fr = rng.uniform(3800, 5200)
+            bt = a + rng.uniform(0, 1.5)
+            while bt < b - 0.5:
+                for p in range(int(rng.integers(3, 6))):  # ชุดละ 3-5 จังหวะ
+                    st = bt + p * 0.055
+                    m = (t >= st) & (t < st + 0.04)
+                    tt = t[m] - st
+                    cr[m] += (np.sin(2 * np.pi * fr * tt) + 0.3 * np.sin(2 * np.pi * fr * 2 * tt)) * \
+                        np.sin(np.pi * tt / 0.04) * rng.uniform(0.4, 1.0) * (0.5 + 0.5 * (k % 2))
+                bt += rng.uniform(0.6, 1.6)
+        cr = np.convolve(cr, np.ones(3) / 3, mode="same")
+        layers.append(0.025 * norm(cr) * np.minimum(np.clip((t - a) / 2, 0, 1), np.clip((b - t) / 2, 0, 1)))
+    for st in cfg.get("page_flips", []):  # เสียงพลิกกระดาษ: เสียงซ่าสั้นที่กวาดความถี่ลง
+        m = (t >= st) & (t < st + 0.45)
+        tt = t[m] - st
+        nz = noise[m] - np.convolve(noise[m], np.ones(6) / 6, mode="same")  # ตัดเสียงทุ้มออก ให้ใส ๆ แบบกระดาษ
+        pf = np.zeros_like(t)
+        pf[m] = nz * np.sin(np.pi * np.clip(tt / 0.45, 0, 1)) ** 2 * (1 + 0.6 * np.sin(2 * np.pi * 14 * tt))
+        layers.append(0.10 * norm(pf))
+    for st in cfg.get("shatter", []):  # กระดิ่งแก้วแตก: เสียงแก้วกระทบเล็ก ๆ หลายสิบเสียงกระจายออก
+        sh = np.zeros_like(t)
+        for k in range(40):
+            bt = st + rng.exponential(0.35)
+            fr = rng.uniform(3000, 7500)
+            m = (t >= bt) & (t < bt + 0.6)
+            tt = t[m] - bt
+            sh[m] += np.exp(-tt * rng.uniform(8, 20)) * np.sin(2 * np.pi * fr * tt) * rng.uniform(0.3, 1)
+        layers.append(0.06 * norm(sh))
     for a, b in cfg.get("birds", []):  # นกร้องยามเช้า
         bd = np.zeros_like(t)
         for bt in np.arange(a + 0.7, b, 2.3):
@@ -290,7 +332,8 @@ def build(ep):
     cfg = EPISODES[ep]
     work = f"{WORK_BASE}/ep{ep}"
     os.makedirs(work, exist_ok=True)
-    used = [make_shot(ep, i, work) for i in range(1, N + 1)]
+    with ThreadPoolExecutor(os.cpu_count() or 2) as ex:
+        used = list(ex.map(lambda i: make_shot(ep, i, work), range(1, N + 1)))
     print(f"ตอน {ep}: " + " ".join(f"{i}={u}" for i, u in enumerate(used, 1)))
     with open(f"{work}/list.txt", "w") as f:
         f.writelines(f"file 's{i:02d}.mp4'\n" for i in range(1, N + 1))
@@ -300,7 +343,10 @@ def build(ep):
     inputs, filt = ["-i", f"{work}/music.wav"], []
     for i, (n, st, _, _) in enumerate(vo, 1):
         inputs += ["-i", f"{VOICE}/{n}.mp3"]
-        filt.append(f"[{i}:a]aresample=44100,aecho=0.8:0.5:60:0.12,adelay={int(st*1000)}:all=1,volume=1.4[v{i}]")
+        # ปรับทุกประโยคให้ดังเท่ากัน (-19 LUFS) บทสนทนาใส่ก้องเบา ๆ ให้เข้ากับป่า ส่วนวอยซ์โอเวอร์ไม่ใส่
+        echo = "" if n in NARRATION else "aecho=0.8:0.5:60:0.12,"
+        filt.append(f"[{i}:a]aresample=44100,loudnorm=I=-19:TP=-2:LRA=7,aresample=44100,{echo}"
+                    f"adelay={int(st*1000)}:all=1[v{i}]")
     filt.append("[0:a]" + "".join(f"[v{i}]" for i in range(1, len(vo) + 1)) +
                 f"amix=inputs={len(vo)+1}:normalize=0,alimiter=limit=0.9[a]")
     run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(filt), "-map", "[a]",
