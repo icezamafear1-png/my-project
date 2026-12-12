@@ -6,7 +6,7 @@
   python3 -I build_episode.py join     # รวม ep1..ep5_full.mp4 ที่มีอยู่แล้วเป็นเรื่องเดียว
 
 ต่อช็อต: ถ้ามีคลิป series/clips/epN/epN_sNN.mp4 จะใช้คลิปนั้น ถ้าไม่มีจะใช้ภาพนิ่ง series/stills/epN/sNN.png
-ดนตรีกับเสียงประกอบสังเคราะห์ด้วย numpy เสียงพากย์มาจาก series/voice/eN_*.mp3
+ดนตรีกับเสียงประกอบมาจาก series/audio/ (ElevenLabs) ถ้าไม่มีไฟล์จะสังเคราะห์ด้วย numpy แทน\nเสียงพากย์มาจาก series/voice/eN_*.mp3
 """
 import subprocess, numpy as np, wave, os, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +32,7 @@ NARRATION = {"e1_02", "e3_05", "e3_06", "e4_02", "e4_03"}
 # ---------------------------------------------------------------------------
 EPISODES = {
     1: dict(
+        track="main", sfx=[('chimes', 31, 0.8, 10), ('sparkle', 40, 0.9, 4), ('chimes', 41, 0.6, 8), ('running', 50, 0.9, 10), ('book_drop', 91.0, 1.0, 2), ('chimes', 111, 0.7, 9), ('forest_dawn', 0, 0.7, 58)],
         name="ทางเข้าป่า",
         vo=[("e1_02", 2, "ภู", "เขาว่ากันว่าน้ำตกนี้ไม่มีอยู่จริง"),
             ("e1_03", 3, "ยายเรือน", "เข้าไปแล้ว อย่าลืมทางกลับนะหลาน"),
@@ -44,6 +45,7 @@ EPISODES = {
         water=[(58, 1.0), (70, 1.25), (80, 1.0)],
     ),
     2: dict(
+        track="main", sfx=[('bloom', 59.5, 1.0, 5), ('chimes', 61, 0.6, 8), ('sparkle', 62, 0.7, 4)],
         name="ดอกจันทร์ผา",
         vo=[("e2_02", 2, "แก้วดารา", "เจ้าหลับเหมือนคนไม่เคยได้พักมาทั้งชีวิต"),
             ("e2_03", 3, "ภู", "ที่นี่… เงียบจนลืมว่าข้างนอกวุ่นวายแค่ไหน"),
@@ -60,6 +62,7 @@ EPISODES = {
         water=[(0, 0.8)],
     ),
     3: dict(
+        track="mystery", sfx=[('running', 70, 0.9, 10), ('chimes', 112, 0.6, 8)],
         name="คำสาป",
         vo=[("e3_02", 2, "ยายเรือน", "กลับมาแล้วหรือหลาน… ไม่ใช่ทุกคนหรอกนะ ที่เข้าไปแล้วได้ออกมา"),
             ("e3_03", 3, "ภู", "ยายครับ ดอกไม้ในป่านั่น ทำไมมันเหี่ยวเวลาเธอยิ้ม"),
@@ -77,6 +80,7 @@ EPISODES = {
         water=[(80, 1.0)],
     ),
     4: dict(
+        track="sad", sfx=[('page_turn', 60.3, 1.0, 9.5), ('chimes', 103, 0.6, 8)],
         name="สามคืนสุดท้าย",
         title_at=(0.5, 4.8),
         cards=[("คืนที่หนึ่ง", 5.2, 9.6), ("คืนที่สอง", 30.5, 35.0), ("คืนที่สาม", 70.5, 75.0)],
@@ -94,6 +98,7 @@ EPISODES = {
         water=[(0, 0.6), (70, 0.9)],
     ),
     5: dict(
+        track="finale", sfx=[('glass_shatter', 12.0, 1.0, 3), ('page_turn', 51, 1.0, 9.5), ('bloom', 79.5, 1.1, 5), ('chimes', 82, 0.7, 8), ('sparkle', 84, 0.7, 4), ('chimes', 111, 0.7, 9)],
         name="จันทร์เพ็ญ",
         ending=("ใต้น้ำตกจันทร์เพ็ญ", "จบบริบูรณ์"),
         vo=[("e5_03", 3, "แก้วดารา", "มนุษย์… มาถึงที่นี่ได้อย่างไร"),
@@ -161,13 +166,18 @@ def make_shot(ep, i, work):
     return "ภาพนิ่ง"
 
 
+def smooth(x, k):
+    """ค่าเฉลี่ยเคลื่อนที่กว้าง k ตัวอย่าง (เร็วกว่า np.convolve มากเมื่อ k ใหญ่)"""
+    c = np.concatenate([[0.0], np.cumsum(np.pad(x, (k // 2, k - k // 2 - 1), mode="edge"))])
+    return (c[k:] - c[:-k]) / k
+
+
 def segments_env(t, segs, default=0.0):
     """segs = [(เริ่ม, จบ, ค่า)] -> เส้นความดังที่ไล่ระดับนุ่ม ๆ ระหว่างช่วง"""
     g = np.full_like(t, default)
     for st, en, v in segs:
         g[(t >= st) & (t < en)] = v
-    k = int(SR * 1.2)
-    return np.convolve(g, np.ones(k) / k, mode="same")
+    return smooth(g, int(SR * 1.2))
 
 
 def make_music(cfg, path):
@@ -275,6 +285,79 @@ def make_music(cfg, path):
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm.tobytes())
 
 
+AUDIO = os.path.join(ROOT, "audio")  # ดนตรีและเสียงประกอบจาก ElevenLabs (music_*.mp3, sfx_*.mp3)
+
+
+def load_audio(name):
+    """อ่าน mp3 เป็นอาร์เรย์โมโน 44.1 kHz"""
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", os.path.join(AUDIO, name + ".mp3"),
+                          "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"], capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.int16).astype(np.float64) / 32768
+
+
+def rms_to(x, db, peak=0.3):
+    """ปรับความดังเฉลี่ย (RMS เฉพาะช่วงที่มีเสียง) ให้เท่ากับ db dBFS แต่ยอดคลื่นไม่เกิน peak"""
+    act = x[np.abs(x) > 1e-3]
+    r = np.sqrt(np.mean(act ** 2)) if len(act) else 1
+    x = x * (10 ** (db / 20) / r)
+    return x * min(1.0, peak / (np.max(np.abs(x)) + 1e-9))
+
+
+def lay(dst, src, st, length=None, fade=0.4):
+    """วางเสียง src ลงใน dst ที่วินาที st ถ้า length ยาวกว่าเสียงจะวนซ้ำแบบเฟดต่อกัน"""
+    n = int((length or len(src) / SR) * SR)
+    if n > len(src):  # วนซ้ำ ซ้อนกัน 1 วินาทีให้รอยต่อไม่สะดุด
+        xf = SR
+        ramp = np.linspace(0, 1, xf)
+        out = src.copy()
+        while len(out) < n:
+            out = np.concatenate([out[:-xf], out[-xf:] * (1 - ramp) + src[:xf] * ramp, src[xf:]])
+        src = out
+    seg = src[:n].copy()
+    f = min(int(fade * SR), n // 2)
+    if f:
+        seg[:f] *= np.linspace(0, 1, f)
+        seg[-f:] *= np.linspace(1, 0, f)
+    a = int(st * SR)
+    b = min(a + n, len(dst))
+    dst[a:b] += seg[:b - a]
+
+
+def make_music_real(cfg, path, vo):
+    """ดนตรีจริง + เสียงบรรยากาศ + เสียงประกอบ ลดดนตรีลงตอนตัวละครพูด"""
+    t = np.arange(int(TOTAL * SR)) / SR
+    music = rms_to(load_audio("music_" + cfg["track"]), -25, peak=0.5)
+    mus = np.zeros_like(t)
+    lay(mus, music, 0, TOTAL, fade=0.05)
+    talk = np.zeros_like(t)
+    for n, st, *_ in vo:
+        talk[(t >= st - 0.3) & (t < st + duration(f"{VOICE}/{n}.mp3") + 0.3)] = 1
+    talk = smooth(talk, int(SR * 0.4))
+    env = segments_env(t, cfg["music"])
+    # ตอนตัวละครพูด ดนตรีเหลือ 45% และไม่ดังเกินระดับปกติ แม้ช่วงที่ดนตรีโหมขึ้น
+    mix = mus * (env * (1 - talk) + np.minimum(env, 1.0) * 0.45 * talk)
+    duck = 1 - 0.55 * talk
+    amb = np.zeros_like(t)
+    if cfg.get("water"):
+        segs = cfg["water"]
+        wsegs = [(st, segs[i + 1][0] if i + 1 < len(segs) else TOTAL, v) for i, (st, v) in enumerate(segs)]
+        w = np.zeros_like(t)
+        lay(w, rms_to(load_audio("sfx_waterfall"), -33), 0, TOTAL)
+        amb += w * segments_env(t, wsegs)
+    beds = [("birds", "sfx_forest_dawn", -36), ("crickets", "sfx_forest_night", -34),
+            ("wind", "sfx_wind", -33), ("footsteps", "sfx_footsteps", -30)]
+    for key, name, db in beds:
+        for a, b in cfg.get(key, []):
+            lay(amb, rms_to(load_audio(name), db), a, b - a, fade=1.5)
+    for name, st, g, ln in cfg.get("sfx", []):
+        db = -36 if name.startswith("forest") else -28
+        lay(amb, rms_to(load_audio("sfx_" + name), db) * g, st, ln, fade=1.5 if ln > 6 else 0.05)
+    mix = (mix + amb * np.where(duck < 1, 0.8, 1.0)) * np.minimum(t / 2, 1) * np.minimum((TOTAL - t) / 4, 1)
+    pcm = (np.clip(mix, -1, 1) * 32767).astype(np.int16)
+    with wave.open(path, "w") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm.tobytes())
+
+
 def place_voices(cfg):
     """คืน [(ไฟล์, เวลาเริ่ม, ผู้พูด, ซับ)] ประโยคแรกของช็อตเริ่มที่ +2.5 วินาที ถ้าช็อตมีสองประโยคเริ่มที่ +1.0"""
     out, by_shot = [], {}
@@ -338,8 +421,11 @@ def build(ep):
     with open(f"{work}/list.txt", "w") as f:
         f.writelines(f"file 's{i:02d}.mp4'\n" for i in range(1, N + 1))
     run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", f"{work}/list.txt", "-c", "copy", f"{work}/video.mp4"])
-    make_music(cfg, f"{work}/music.wav")
     vo = place_voices(cfg)
+    if os.path.exists(os.path.join(AUDIO, f"music_{cfg['track']}.mp3")):
+        make_music_real(cfg, f"{work}/music.wav", vo)
+    else:  # ยังไม่มีไฟล์เสียงจริง ใช้เสียงสังเคราะห์แทน
+        make_music(cfg, f"{work}/music.wav")
     inputs, filt = ["-i", f"{work}/music.wav"], []
     for i, (n, st, _, _) in enumerate(vo, 1):
         inputs += ["-i", f"{VOICE}/{n}.mp3"]
