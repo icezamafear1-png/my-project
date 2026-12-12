@@ -63,7 +63,7 @@ EPISODES = {
         water=[(0, 0.8)],
     ),
     3: dict(
-        track="mystery", sfx=[('running', 70, 0.9, 10), ('chimes', 112, 0.6, 8)],
+        track="mystery", title_pos=(960, 210), sfx=[('running', 70, 0.9, 10), ('chimes', 112, 0.6, 8)],
         name="คำสาป",
         vo=[("e3_02", 2, "ยายเรือน", "กลับมาแล้วหรือหลาน… ไม่ใช่ทุกคนหรอกนะ ที่เข้าไปแล้วได้ออกมา"),
             ("e3_03", 3, "ภู", "ยายครับ ดอกไม้ในป่านั่น ทำไมมันเหี่ยวเวลาเธอยิ้ม"),
@@ -453,16 +453,17 @@ PlayResY: 720
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Sub,Kinnari,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2.2,1.5,2,60,60,48,1
-Style: Title,Kinnari,84,&H0060C8F0,&H00FFFFFF,&H00102030,&H00000000,1,0,0,0,100,100,2,0,1,2,0,5,40,40,40,1
-Style: Ep,Kinnari,40,&H00E6F0F8,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,1,0,1,1,0,5,40,40,40,1
+Style: Title,Kinnari,84,&H0060C8F0,&H00FFFFFF,&H00102030,&H96000000,1,0,0,0,100,100,2,0,1,3.5,2.5,5,40,40,40,1
+Style: Ep,Kinnari,40,&H00E6F0F8,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,1,0,1,2,1.5,5,40,40,40,1
 Style: Card,Kinnari,58,&H00E6F0F8,&H00FFFFFF,&H00102030,&H00000000,1,0,0,0,100,100,3,0,1,2,0,5,40,40,40,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     a, b = cfg.get("title_at", (1.5, 8.0))
-    ass += f"Dialogue: 0,{ts(a)},{ts(b)},Title,,0,0,0,,{{\\fad(1000,800)\\pos(640,320)}}ใต้น้ำตกจันทร์เพ็ญ\n"
-    ass += f"Dialogue: 0,{ts(a+1)},{ts(b)},Ep,,0,0,0,,{{\\fad(1000,800)\\pos(640,420)}}ตอนที่ {ep}  ·  {cfg['name']}\n"
+    tx, ty = cfg.get("title_pos", (640, 320))  # ย้ายชื่อเรื่องได้ต่อตอน ถ้าตรงกลางทับตัวละคร
+    ass += f"Dialogue: 0,{ts(a)},{ts(b)},Title,,0,0,0,,{{\\fad(1000,800)\\pos({tx},{ty})}}ใต้น้ำตกจันทร์เพ็ญ\n"
+    ass += f"Dialogue: 0,{ts(a+1)},{ts(b)},Ep,,0,0,0,,{{\\fad(1000,800)\\pos({tx},{ty+100})}}ตอนที่ {ep}  ·  {cfg['name']}\n"
     for text, st, en in cfg.get("cards", []):
         ass += f"Dialogue: 0,{ts(st)},{ts(en)},Card,,0,0,0,,{{\\fad(700,700)\\pos(640,110)}}{text}\n"
     for n, st, who, line in vo:
