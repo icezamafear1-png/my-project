@@ -304,6 +304,13 @@ def rms_to(x, db, peak=0.3):
     return x * min(1.0, peak / (np.max(np.abs(x)) + 1e-9))
 
 
+def even_out(x, win=0.3, max_boost_db=18):
+    """เกลี่ยความดังให้สม่ำเสมอ: ช่วงที่เบายกขึ้น (ไม่เกิน max_boost_db) ช่วงที่ดังคงเดิม"""
+    env = np.sqrt(smooth(x ** 2, int(SR * win))) + 1e-6
+    target = np.percentile(env, 90)
+    return x * np.clip(target / env, 0, 10 ** (max_boost_db / 20))
+
+
 def lay(dst, src, st, length=None, fade=0.4):
     """วางเสียง src ลงใน dst ที่วินาที st ถ้า length ยาวกว่าเสียงจะวนซ้ำแบบเฟดต่อกัน"""
     n = int((length or len(src) / SR) * SR)
@@ -350,9 +357,24 @@ def make_music_real(cfg, path, vo, stems=None):
     for key, name, db in beds:
         for a, b in cfg.get(key, []):
             lay(amb, rms_to(load_audio(name), db), a, b - a, fade=1.5)
+    key_hits = {"book_drop", "glass_shatter", "bloom"}  # จังหวะสำคัญของเรื่อง: ลดดนตรีลงสั้น ๆ ให้เสียงนี้ชัด
     for name, st, g, ln in cfg.get("sfx", []):
-        db = -36 if name.startswith("forest") else -28
-        lay(amb, rms_to(load_audio("sfx_" + name), db) * g, st, ln, fade=1.5 if ln > 6 else 0.05)
+        if name.startswith("forest"):
+            lay(amb, rms_to(load_audio("sfx_" + name), -36) * g, st, ln, fade=1.5)
+            continue
+        if name in key_hits:
+            dip = np.ones_like(t)
+            dip[(t >= st - 0.4) & (t < st + min(ln, 2.5))] = 0.5
+            mix *= smooth(dip, int(SR * 0.15))
+        # ความดังอิงดนตรีตรงจุดนั้น: เสียงสั้นดังกว่าดนตรี 8 dB เสียงยาว (กระดิ่ง พลิกกระดาษ วิ่ง) ดังกว่า 3 dB
+        a, b = int(max(st - 0.5, 0) * SR), int(min(st + 1.5, TOTAL) * SR)
+        bed = max(np.sqrt(np.mean(mix[a:b] ** 2)), 10 ** (-40 / 20))
+        lift = 8 if ln <= 6 else 3
+        x = load_audio("sfx_" + name)
+        if name == "running":  # ไฟล์นี้ดังแค่วินาทีที่ 3-4 ที่เหลือเบามาก
+            x = even_out(x)
+        x = rms_to(x, 20 * np.log10(bed) + lift, peak=0.7) * g
+        lay(amb, x, st, ln, fade=1.5 if ln > 6 else 0.05)
     amb = amb * np.where(duck < 1, 0.8, 1.0)
     fade = np.minimum(t / 2, 1) * np.minimum((TOTAL - t) / 4, 1)
     tracks = {path: (mix + amb) * fade}
